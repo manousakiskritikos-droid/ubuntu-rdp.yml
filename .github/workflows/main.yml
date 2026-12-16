@@ -1,0 +1,184 @@
+
+name: Ubuntu Server SSH
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+
+      # ==========================================
+      # INSTALL AND CONFIGURE SSH
+      # ==========================================
+      - name: Install Ubuntu SSH Server
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sudo apt-get update
+          sudo apt-get install -y openssh-server curl
+
+          # Create user
+          if ! id anonymous >/dev/null 2>&1; then
+            sudo useradd -m -s /bin/bash anonymous
+          fi
+
+          # Set password
+          echo 'anonymous:12345' | sudo chpasswd
+
+          # Disable socket activation
+          sudo systemctl disable --now ssh.socket || true
+
+          # Configure SSH
+          sudo mkdir -p /etc/ssh/sshd_config.d
+
+          sudo tee /etc/ssh/sshd_config.d/00-custom.conf >/dev/null <<'EOF'
+          Port 22
+          AddressFamily inet
+          ListenAddress 0.0.0.0
+          PasswordAuthentication yes
+          KbdInteractiveAuthentication no
+          PermitRootLogin no
+          UsePAM yes
+          AllowUsers anonymous
+          EOF
+
+          # Validate configuration
+          sudo sshd -t
+
+          # Enable SSH service
+          sudo systemctl enable ssh.service
+          sudo systemctl restart ssh.service
+
+          # Verify SSH listener
+          sudo ss -lntp | grep ':22'
+
+          # Local SSH test
+          timeout 5 bash -c '</dev/tcp/127.0.0.1/22'
+
+          echo "SSH PORT 22 READY"
+
+      # ==========================================
+      # INSTALL TAILSCALE
+      # ==========================================
+      - name: Install Tailscale
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl -fsSL https://tailscale.com/install.sh | sh
+
+          sudo systemctl enable --now tailscaled
+
+          echo "TAILSCALE INSTALLED"
+
+      # ==========================================
+      # CONNECT TAILSCALE
+      # ==========================================
+      - name: Connect Tailscale
+        shell: bash
+        env:
+          TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TAILSCALE_AUTH_KEY:-}" ]; then
+            echo "Missing TAILSCALE_AUTH_KEY secret"
+            exit 1
+          fi
+
+          sudo tailscale up \
+            --auth-key="$TAILSCALE_AUTH_KEY" \
+            --hostname="ubuntu-server-${GITHUB_RUN_ID}"
+
+          # Wait for Tailscale IP
+          TS_IP=""
+
+          for i in $(seq 1 30); do
+            TS_IP=$(sudo tailscale ip -4 2>/dev/null | head -n 1 || true)
+
+            if [ -n "$TS_IP" ]; then
+              break
+            fi
+
+            echo "Waiting for Tailscale..."
+            sleep 3
+          done
+
+          if [ -z "$TS_IP" ]; then
+            echo "Tailscale IP unavailable"
+            exit 1
+          fi
+
+          echo "TAILSCALE_IP=$TS_IP" >> "$GITHUB_ENV"
+
+          echo "TAILSCALE CONNECTED: $TS_IP"
+
+      # ==========================================
+      # VERIFY SSH AND NETWORK
+      # ==========================================
+      - name: Verify Server
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Checking SSH service..."
+
+          sudo systemctl --no-pager status ssh
+
+          echo "Checking port 22..."
+
+          sudo ss -lntp | grep ':22'
+
+          echo "Checking Tailscale..."
+
+          sudo tailscale status
+
+          echo "Checking SSH locally..."
+
+          timeout 5 bash -c '</dev/tcp/127.0.0.1/22'
+
+          echo "Checking SSH through Tailscale IP..."
+
+          timeout 5 bash -c "</dev/tcp/$TAILSCALE_IP/22"
+
+          echo "ALL CHECKS PASSED"
+
+      # ==========================================
+      # CONNECTION INFORMATION
+      # ==========================================
+      - name: Display Connection Information
+        shell: bash
+        run: |
+          echo ""
+          echo "======================================"
+          echo "          UBUNTU SERVER"
+          echo "======================================"
+          echo "IP:       $TAILSCALE_IP"
+          echo "PORT:     22"
+          echo "USERNAME: anonymous"
+          echo "PASSWORD: 12345"
+          echo "PROTOCOL: SSH"
+          echo "======================================"
+          echo ""
+          echo "PuTTY connection:"
+          echo "$TAILSCALE_IP:22"
+          echo ""
+
+      # ==========================================
+      # KEEP SERVER RUNNING
+      # ==========================================
+      - name: Keep Server Alive
+        shell: bash
+        run: |
+          while true; do
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Ubuntu Server ACTIVE"
+            sleep 300
+          done
