@@ -1,0 +1,95 @@
+
+name: Ubuntu Server
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ubuntu-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Install and Configure SSH
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sudo apt-get update
+          sudo apt-get install -y openssh-server curl
+
+          sudo useradd -m -s /bin/bash anonymous || true
+          echo 'anonymous:12345' | sudo chpasswd
+
+          sudo mkdir -p /run/sshd
+
+          sudo sed -i \
+            -e 's/^#*Port .*/Port 2222/' \
+            -e 's/^#*PasswordAuthentication .*/PasswordAuthentication yes/' \
+            -e 's/^#*PermitRootLogin .*/PermitRootLogin no/' \
+            /etc/ssh/sshd_config
+
+          echo 'AllowUsers anonymous' | sudo tee -a /etc/ssh/sshd_config
+
+          sudo sshd -t
+          sudo systemctl enable --now ssh
+          sudo systemctl restart ssh
+
+      - name: Install Tailscale
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://tailscale.com/install.sh | sh
+          sudo systemctl enable --now tailscaled
+
+      - name: Connect Tailscale
+        shell: bash
+        env:
+          TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$TAILSCALE_AUTH_KEY" ]; then
+            echo "Missing TAILSCALE_AUTH_KEY secret"
+            exit 1
+          fi
+
+          sudo tailscale up \
+            --auth-key="$TAILSCALE_AUTH_KEY" \
+            --hostname="ubuntu-server-${GITHUB_RUN_ID}"
+
+          TS_IP=$(sudo tailscale ip -4 | head -n 1)
+
+          echo "TAILSCALE_IP=$TS_IP" >> "$GITHUB_ENV"
+
+      - name: Verify SSH
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sudo ss -lntp | grep ':2222'
+          sudo systemctl --no-pager status ssh
+
+          echo "Ubuntu SSH server is ready."
+
+      - name: Display Connection
+        shell: bash
+        run: |
+          echo "================================"
+          echo "UBUNTU SERVER"
+          echo "================================"
+          echo "IP:       $TAILSCALE_IP"
+          echo "PORT:     2222"
+          echo "USERNAME: anonymous"
+          echo "PASSWORD: 12345"
+          echo "================================"
+          echo "Connect using:"
+          echo "ssh -p 2222 anonymous@$TAILSCALE_IP"
+
+      - name: Keep Server Alive
+        shell: bash
+        run: |
+          while true; do
+            echo "[$(date)] Ubuntu Server running"
+            sleep 300
+          done
