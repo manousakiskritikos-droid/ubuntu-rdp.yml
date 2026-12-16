@@ -1,0 +1,44 @@
+
+name: Ubuntu Server
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ubuntu-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Configure Ubuntu Server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-server curl
+          sudo systemctl enable --now ssh
+
+      - name: Install Tailscale
+        run: |
+          curl -fsSL https://tailscale.com/install.sh | sh
+          sudo systemctl enable --now tailscaled
+
+      - name: Connect Tailscale
+        env:
+          TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          sudo tailscale up \
+            --auth-key="$TAILSCALE_AUTH_KEY" \
+            --hostname="ubuntu-server-${GITHUB_RUN_ID}"
+
+          echo "TAILSCALE_IP=$(sudo tailscale ip -4)" >> "$GITHUB_ENV"
+
+      - name: Display Connection
+        run: |
+          echo "Ubuntu Server IP: $TAILSCALE_IP"
+          echo "SSH: ssh $USER@$TAILSCALE_IP"
+
+      - name: Keep Server Alive
+        run: |
+          while true; do
+            echo "Ubuntu Server running..."
+            sleep 300
+          done
